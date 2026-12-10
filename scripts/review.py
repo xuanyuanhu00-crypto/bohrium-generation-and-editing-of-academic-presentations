@@ -79,8 +79,8 @@ def slide_snapshot(package, row):
             'notes': dependency_graph(package, notes) if notes else None}
 
 
-def rendered_pages(pdf, directory):
-    subprocess.run(['pdftoppm', '-png', '-r', '96', str(pdf), str(directory / 'slide')], check=True)
+def rendered_pages(pdf, directory, dpi=96):
+    subprocess.run(['pdftoppm', '-png', '-r', str(dpi), str(pdf), str(directory / 'slide')], check=True)
     return sorted(directory.glob('slide-*.png'), key=lambda path: int(path.stem.rsplit('-', 1)[1]))
 
 
