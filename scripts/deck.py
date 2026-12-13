@@ -15,6 +15,8 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from lxml import etree as E
 
+from source_binding import contains_literal, source_record
+
 
 NS = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
       'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
@@ -340,6 +342,59 @@ def write_notes(package, slide_part, paragraphs):
     return note_part
 
 
+def expand_bound_text(text, literals):
+    if isinstance(text, list):
+        return [expand_bound_text(paragraph, literals) for paragraph in text]
+    def substitute(match):
+        name = match[1]
+        if name not in literals:
+            raise ValueError(f'unknown text binding {name!r}')
+        return literals[name]
+    return re.sub(r'\{\{([A-Za-z][\w.-]*)\}\}', substitute, text)
+
+
+def paragraphs_at_target(doc, note_doc, target):
+    if target == {'notes': True}:
+        if note_doc is None:
+            raise ValueError('slide has no actual speaker notes part')
+        candidates = [shape for shape in slide_tree(note_doc).findall('p:sp', NS)
+                      if attr(shape.find('p:nvSpPr/p:nvPr/p:ph', NS), 'type') == 'body']
+        if len(candidates) != 1:
+            raise ValueError('notes part needs one editable speaker notes body')
+        selector, shape = target, candidates[0]
+    else:
+        shape = selected_shape(doc, target)
+        selector = {'shape_id': shape_info(shape)['shape_id']}
+    paragraphs = [''.join(text.text or '' for text in para.iterfind('.//a:t', NS))
+                  for para in shape.findall('p:txBody/a:p', NS)]
+    return selector, '\n'.join(paragraphs)
+
+
+def checked_bindings(doc, note_doc, bindings, index, directory, page_evidence, shape_evidence):
+    results, issues = [], []
+    seen = set()
+    for item in bindings:
+        name, reference, literal = (item[key] for key in ('id', 'source_id', 'literal'))
+        try:
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][\w.-]*', name) or name in seen:
+                raise ValueError('binding ID must be a unique identifier on this slide')
+            seen.add(name)
+            if reference not in page_evidence:
+                raise ValueError('evidence is missing from the slide')
+            target, text = paragraphs_at_target(doc, note_doc, item['target'])
+            if reference not in shape_evidence.get(target.get('shape_id'), page_evidence):
+                raise ValueError('evidence is missing from the target shape')
+            proof = source_record(directory, index[reference], literal, item.get('column'))
+            if 'source_proof' in item and item['source_proof'] != proof:
+                raise ValueError('recorded source proof differs from the addressed source content')
+            if not contains_literal(text, literal):
+                raise ValueError(f'literal {literal!r} is absent from the native target {target}')
+            results.append({**item, 'target': target, 'source_proof': proof})
+        except (ValueError, OSError) as error:
+            issues.append(f'binding {name}: {error}')
+    return results, issues
+
+
 def add_png(package, slide_part, doc, asset, directory):
     path = (directory / asset['source']).resolve()
     raw = path.read_bytes()
@@ -457,6 +512,8 @@ def build(spec_path, output, report):
         if not plan['claim'].strip() or not plan['notes'].strip():
             raise ValueError(f'{plan["id"]}: provide the central claim and actual speaker notes')
         oldid, rid, part, doc, layout = open_slide(package, deepcopy(plan), reused, highest_id + order)
+        bindings = plan.get('source_bindings', [])
+        literals = {item['id']: item['literal'] for item in bindings}
         operations = []
         changed = set()
         for operation in plan.get('text', []):
@@ -468,7 +525,8 @@ def build(spec_path, output, report):
             if ident in changed:
                 raise ValueError(f'{plan["id"]}: selected the same text slot twice')
             changed.add(ident)
-            set_text(shape, operation['paragraphs'])
+            text = operation['paragraphs']
+            set_text(shape, expand_bound_text(text, literals) if bindings else text)
             operations.append({'shape_id': ident, 'evidence': references(operation, index, refs)})
         figures = []
         for asset in plan.get('figures', []):
@@ -480,9 +538,15 @@ def build(spec_path, output, report):
             if 'source_slide' not in plan or note is None:
                 raise ValueError(f'{plan["id"]}: keep_notes needs existing speaker notes on a retained slide')
         else:
-            notes = [*plan['notes'].splitlines(), '', 'Evidence',
+            note_text = expand_bound_text(plan['notes'], literals) if bindings else plan['notes']
+            notes = [*note_text.splitlines(), '', 'Evidence',
                      *(f'{k}  {index[k]["source"]}  {index[k]["locator"]}' for k in note_ids)]
             note = write_notes(package, part, notes)
+        sources_by_shape = {obj['shape_id']: obj['evidence'] for obj in operations}
+        proofs, issues = checked_bindings(doc, package.read(note) if bindings else None,
+                                         bindings, index, directory, note_ids, sources_by_shape)
+        if issues:
+            raise ValueError(f'{plan["id"]}: ' + '; '.join(issues))
         if 'layout' in plan or operations or figures:
             package.write(part, doc)
         slide_data.append({'position': order, 'id': plan['id'], 'claim': plan['claim'], 'seconds': plan['seconds'],
@@ -490,6 +554,8 @@ def build(spec_path, output, report):
                            'notes_part': note, 'notes_retained': bool(plan.get('keep_notes')), 'evidence': note_ids,
                            'revised_shapes': operations, 'figures': figures,
                            'slide_id': oldid, 'relationship_id': rid})
+        if proofs:
+            slide_data[-1]['source_bindings'] = proofs
     for child in list(package.slide_list):
         if child.tag == tag('p:sldId'):
             package.slide_list.remove(child)

@@ -28,3 +28,20 @@ python3 /skills/weekly-skill/scripts/attest.py \
 ```
 
 Exit 0 verifies the recorded checks and stores hashes of the final files. Exit 1 lists checks that failed. Exit 2 indicates that the checker could not complete. An old PDF can still agree with PNGs freshly rasterized from it. The editable-text and PDF-page witnesses catch that mistake in the example. If full-slide dimensions or text extraction produce a mismatch, inspect and fix the actual export. Use a real visual review for intentional handout layouts, text converted to paths, and figures or other visual elements outside the witness set. Record the scope of manual or partial checks when automatic acceptance is unavailable. A source hash identifies the cited file revision. Numeric line locators for UTF-8 text and Markdown also receive a range check. Scientific meaning and other locators still require source review. Changes that preserve every tested text witness, such as an image-only revision, require the paired render and scope checks in [revision verification](revision.md).
+
+## Binding a source passage to an editable object
+
+On a slide in the build plan, add a `source_bindings` entry for each critical literal. Use the existing source ID and cite a line or line range in UTF-8 text or Markdown. For UTF-8 CSV and TSV, cite the one-based physical start `row N` including the header and give the exact `column`. Include the unit or qualifier as part of the literal where it matters to interpretation.
+
+```json
+"source_bindings": [
+  {"id":"reading","source_id":"e2","literal":"2.70 mV","target":{"shape_id":3}},
+  {"id":"caveat","source_id":"e2","literal":"The sample is illustrative only.","target":{"notes":true}}
+]
+```
+
+Use `{{reading}}` in the approved slot's text and `{{caveat}}` in the speaker notes. For a new slide, select a target by its template `placeholder` integer and retain the resolved native shape ID in the map. For an existing slide, select its stable `shape_id`. Keep `keep_notes` when the actual original notes already contain the identified evidence. If the scientific condition changes, authorize that notes edit in the scope and set `keep_notes` to false. Include the appropriate evidence on both the slide and any revised shape.
+
+Add the entries above to `required_bindings` on the matching page of the separately frozen witness plan. Use the resolved native shape ID in this witness plan. The build checks the actual stated passage and editable target before creating the deck. The final acceptance reopens that deck, checks the binding against the frozen expectation, then repeats source and native-target checks. Visible literals also need to appear in the actual PDF page. The speaker-note literal is checked in the native notes body. Keep valid legacy witness plans for other work orders and label checks outside the recorded bindings accordingly.
+
+The checker verifies literal fidelity and location. Calculations, paraphrases, figure interpretation and claims supported across files require their own evidence method. In those cases, preserve the original sources, explicit logic or manual reviewer decision and record the coverage in the case result.

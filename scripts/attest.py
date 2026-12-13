@@ -15,8 +15,9 @@ from PIL import Image, ImageChops
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from deck import EMU, NS, Package, sha, slide_tree
+from deck import EMU, NS, Package, checked_bindings, sha, slide_tree
 from review import rendered_pages
+from source_binding import contains_literal
 
 
 def content(text):
@@ -148,8 +149,35 @@ def verify(pptx, pdf, map_path, witness_path, pngs, dpi, scratch):
             pixels_match = same_png(png, raster)
             if not pixels_match:
                 issues.append(f'page {number}: PNG pixels differ from the delivered PDF page at {dpi} DPI')
-            records.append({'position': number, 'slide_id': slide_id, 'canvas_pt': dimensions,
-                            'png_matches_pdf': pixels_match, 'witnesses': results})
+            record = {'position': number, 'slide_id': slide_id, 'canvas_pt': dimensions,
+                      'png_matches_pdf': pixels_match, 'witnesses': results}
+            bindings = slide_map.get('source_bindings', [])
+            requirements = spec.get('required_bindings', [])
+            required = {item if isinstance(item, str) else item['id']: item for item in requirements}
+            if len(required) != len(requirements):
+                issues.append(f'page {number}: required binding IDs must be distinct')
+            if bindings or required:
+                notes = package.related(part, 'notesSlide')
+                if slide_map.get('notes_part') != notes:
+                    issues.append(f'page {number}: actual speaker notes relationship differs from the content map')
+                verified, failures = checked_bindings(
+                    native, package.read(notes) if notes else None, bindings, mapping['source_evidence'],
+                    map_path.parent, page_evidence, {int(key): refs for key, refs in shape_evidence.items()})
+                issues.extend(f'page {number}: {failure}' for failure in failures)
+                found = {binding['id'] for binding in verified}
+                missing = required.keys() - found
+                if missing:
+                    issues.append(f'page {number}: required bindings failed or absent: {sorted(missing)}')
+                for binding in verified:
+                    expectation = required.get(binding['id'])
+                    if isinstance(expectation, dict) and any(binding.get(key) != value for key, value in expectation.items()):
+                        issues.append(f'page {number} binding {binding["id"]}: differs from the independently frozen binding')
+                    used_sources.add(binding['source_id'])
+                    binding['pdf_text'] = None if binding['target'].get('notes') else contains_literal(pdf_text, binding['literal'])
+                    if binding['pdf_text'] is False:
+                        issues.append(f'page {number} binding {binding["id"]}: literal absent from visible PDF page')
+                record['source_bindings'] = verified
+            records.append(record)
 
     sources = checked_sources(mapping['source_evidence'], map_path.parent, used_sources, issues)
     for name, path in input_paths.items():
