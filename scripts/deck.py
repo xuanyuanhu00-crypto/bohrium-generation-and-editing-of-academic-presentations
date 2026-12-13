@@ -276,6 +276,21 @@ def set_text(shape, replacement):
             paragraph.append(deepcopy(end))
 
 
+def replace_text_run(shape, operation):
+    before, after = operation['old'], operation['new']
+    if not isinstance(before, str) or not before or not isinstance(after, str):
+        raise ValueError('replace_text requires nonempty old text and a string new value')
+    if any(character in before or character in after for character in '\r\n'):
+        raise ValueError('replace_text supports a single style run; keep line breaks in the native editor')
+    body = shape.find('p:txBody', NS)
+    runs = body.findall('a:p/a:r/a:t', NS)
+    matches = [run for run in runs if before in (run.text or '')]
+    occurrences = sum(item.text.count(before) for item in matches)
+    if occurrences != 1:
+        raise ValueError(f'replace_text old text matched {occurrences} locations inside editable style runs')
+    matches[0].text = matches[0].text.replace(before, after, 1)
+
+
 def note_shape(doc):
     tree = slide_tree(doc)
     hits = [shape for shape in tree.findall('p:sp', NS)
@@ -468,8 +483,16 @@ def build(spec_path, output, report):
             if ident in changed:
                 raise ValueError(f'{plan["id"]}: selected the same text slot twice')
             changed.add(ident)
-            set_text(shape, operation['paragraphs'])
-            operations.append({'shape_id': ident, 'evidence': references(operation, index, refs)})
+            if 'replace_text' in operation:
+                if 'paragraphs' in operation or 'source_slide' not in plan:
+                    raise ValueError('replace_text needs a retained native source slide and no full paragraph operation')
+                replace_text_run(shape, operation['replace_text'])
+            else:
+                set_text(shape, operation['paragraphs'])
+            item = {'shape_id': ident, 'evidence': references(operation, index, refs)}
+            if 'replace_text' in operation:
+                item['text_change'] = {key: operation['replace_text'][key] for key in ('old', 'new')}
+            operations.append(item)
         figures = []
         for asset in plan.get('figures', []):
             references(asset, index)
