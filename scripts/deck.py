@@ -276,6 +276,23 @@ def set_text(shape, replacement):
             paragraph.append(deepcopy(end))
 
 
+def replace_text_run(shape, patch):
+    old, new = patch['old'], patch['new']
+    if not isinstance(old, str) or not old or not isinstance(new, str):
+        raise ValueError('replace_text needs nonempty old text and a new string')
+    if any(character in old or character in new for character in '\r\n'):
+        raise ValueError('replace_text works within one editable run; use the native editor across lines')
+    paragraphs = shape.findall('p:txBody/a:p', NS)
+    text = '\n'.join(''.join(paragraph.itertext(tag('a:t'))) for paragraph in paragraphs)
+    if old not in text or text.find(old) != text.rfind(old):
+        raise ValueError('replace_text must identify one literal occurrence in the selected shape')
+    hits = [run for paragraph in paragraphs for run in paragraph.findall('a:r/a:t', NS)
+            if old in (run.text or '')]
+    if len(hits) != 1:
+        raise ValueError('replace_text crosses editable style runs; use the native editor for this change')
+    hits[0].text = hits[0].text.replace(old, new, 1)
+
+
 def note_shape(doc):
     tree = slide_tree(doc)
     hits = [shape for shape in tree.findall('p:sp', NS)
@@ -468,8 +485,16 @@ def build(spec_path, output, report):
             if ident in changed:
                 raise ValueError(f'{plan["id"]}: selected the same text slot twice')
             changed.add(ident)
-            set_text(shape, operation['paragraphs'])
-            operations.append({'shape_id': ident, 'evidence': references(operation, index, refs)})
+            record = {'shape_id': ident, 'evidence': references(operation, index, refs)}
+            if 'replace_text' in operation:
+                if 'source_slide' not in plan or 'paragraphs' in operation:
+                    raise ValueError('replace_text needs a retained slide and a single text edit')
+                patch = operation['replace_text']
+                replace_text_run(shape, patch)
+                record['text_change'] = {key: patch[key] for key in ('old', 'new')}
+            else:
+                set_text(shape, operation['paragraphs'])
+            operations.append(record)
         figures = []
         for asset in plan.get('figures', []):
             references(asset, index)
