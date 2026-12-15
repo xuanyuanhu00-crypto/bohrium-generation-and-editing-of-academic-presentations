@@ -276,6 +276,45 @@ def set_text(shape, replacement):
             paragraph.append(deepcopy(end))
 
 
+def replace_text_run(shape, patch):
+    old, new = patch['old'], patch['new']
+    if not isinstance(old, str) or not old or not isinstance(new, str):
+        raise ValueError('replace_text needs nonempty old text and a new string')
+    if any(character in old or character in new for character in '\r\n'):
+        raise ValueError('replace_text works within one editable run; use the native editor across lines')
+    paragraphs = shape.findall('p:txBody/a:p', NS)
+    text = '\n'.join(''.join(paragraph.itertext(tag('a:t'))) for paragraph in paragraphs)
+    if old not in text or text.find(old) != text.rfind(old):
+        raise ValueError('replace_text must identify one literal occurrence in the selected shape')
+    hits = [run for paragraph in paragraphs for run in paragraph.findall('a:r/a:t', NS)
+            if old in (run.text or '')]
+    if 'segments' in patch:
+        segments = patch['segments']
+        if (not isinstance(segments, list) or len(segments) < 2 or
+                any(not isinstance(pair, list) or len(pair) != 2 or
+                    not all(isinstance(value, str) and value for value in pair) for pair in segments) or
+                ''.join(pair[0] for pair in segments) != old or ''.join(pair[1] for pair in segments) != new):
+            raise ValueError('segments must spell the exact original and revised text across consecutive runs')
+        matches = []
+        for paragraph in paragraphs:
+            children = list(paragraph)
+            for i in range(len(children) - len(segments) + 1):
+                block = children[i:i+len(segments)]
+                if any(node.tag != tag('a:r') for node in block):
+                    continue
+                spans = [run.find('a:t', NS) for run in block]
+                if all(span is not None and span.text == pair[0] for span, pair in zip(spans, segments)):
+                    matches.append(spans)
+        if len(matches) != 1:
+            raise ValueError('segments must match one contiguous block of complete native text runs')
+        for span, pair in zip(matches[0], segments):
+            span.text = pair[1]
+        return
+    if len(hits) != 1:
+        raise ValueError('replace_text crosses editable style runs; use the native editor for this change')
+    hits[0].text = hits[0].text.replace(old, new, 1)
+
+
 def note_shape(doc):
     tree = slide_tree(doc)
     hits = [shape for shape in tree.findall('p:sp', NS)
@@ -312,7 +351,14 @@ def note_master(package):
     theme = next((name for name in sorted(package.parts) if re.fullmatch(r'ppt/theme/theme\d+\.xml', name)), None)
     if theme is None:
         raise ValueError('template needs a PowerPoint theme for a new notes master')
-    package.relate(master, theme, 'theme')
+    # Keep notes on a distinct theme part so the slide theme stays attached to its own master.
+    if part_rels(theme) in package.parts:
+        raise ValueError('a theme with linked assets needs a native notes master in a working template copy')
+    notes_theme = package.part_number('ppt/theme/theme')
+    package.parts[notes_theme] = package.parts[theme]
+    sub(package.types, 'ct:Override', PartName='/' + notes_theme,
+        ContentType='application/vnd.openxmlformats-officedocument.theme+xml')
+    package.relate(master, notes_theme, 'theme')
     rid = package.relate(PRESENTATION, master, 'notesMaster')
     listing = package.prs.find('p:notesMasterIdLst', NS)
     if listing is None:
@@ -468,8 +514,16 @@ def build(spec_path, output, report):
             if ident in changed:
                 raise ValueError(f'{plan["id"]}: selected the same text slot twice')
             changed.add(ident)
-            set_text(shape, operation['paragraphs'])
-            operations.append({'shape_id': ident, 'evidence': references(operation, index, refs)})
+            record = {'shape_id': ident, 'evidence': references(operation, index, refs)}
+            if 'replace_text' in operation:
+                if 'source_slide' not in plan or 'paragraphs' in operation:
+                    raise ValueError('replace_text needs a retained slide and a single text edit')
+                patch = operation['replace_text']
+                replace_text_run(shape, patch)
+                record['text_change'] = {key: patch[key] for key in ('old', 'new')}
+            else:
+                set_text(shape, operation['paragraphs'])
+            operations.append(record)
         figures = []
         for asset in plan.get('figures', []):
             references(asset, index)

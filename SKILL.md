@@ -23,3 +23,7 @@ Read `/input/case.json`, `task.md`, `material.json`, `artifacts/slide-workorder.
 
 - Reopen the editable PPTX, inspect the slide count and notes, and export a real PDF and PNG previews at the requested size. Use the same renderer and settings for both versions of an edit. Review visible labels, font substitution or overflow, figure crops and template footer; the package comparison checks edit scope and visual differences, and visual review checks layout and legibility.
 - Write `result.json` with `case_id` and every actual contract field and type. The public contract uses `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, and `exceptions`. Resolve paths to existing output files. Include page plans, claim/source/time/change records, an exact artifact inventory, actual render status and renderer version. Record missing materials, unresolved scientific interpretations and software/export failures distinctly, and return the available artifact with its actual coverage when results are partial.
+
+## Check the delivered revision
+
+Read the actual `artifacts/slide-workorder.json` when supplied. Check the final native deck against the matching PDF with [the export check](references/revision.md#final-file-verification) and inspect the rendered pages. Report unresolved mismatches in the original output contract. If you use another authoring tool, retain equivalent slide-to-source and export records.
